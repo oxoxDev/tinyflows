@@ -302,7 +302,7 @@ async fn a_fanned_out_batch_can_opt_back_into_failing_the_node() {
 #[derive(Default)]
 struct ItemObserver {
     starts: std::sync::Mutex<Vec<(String, usize, usize)>>,
-    finishes: std::sync::Mutex<Vec<(String, usize, bool)>>,
+    finishes: std::sync::Mutex<Vec<(String, usize, usize, bool)>>,
     live: AtomicUsize,
     /// Peak simultaneously started-but-unfinished items — the number of live
     /// workers a host's panel would be showing at once.
@@ -318,12 +318,12 @@ impl RunObserver for ItemObserver {
         let live = self.live.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak_live.fetch_max(live, Ordering::SeqCst);
     }
-    fn on_item_finish(&self, node_id: &str, index: usize, ok: bool) {
+    fn on_item_finish(&self, node_id: &str, index: usize, total: usize, ok: bool) {
         self.live.fetch_sub(1, Ordering::SeqCst);
         self.finishes
             .lock()
             .unwrap()
-            .push((node_id.to_string(), index, ok));
+            .push((node_id.to_string(), index, total, ok));
     }
 }
 
@@ -361,7 +361,11 @@ async fn a_real_run_reports_each_fanned_out_item_to_the_observer() {
             .iter()
             .all(|(node, _, total)| node == "work" && *total == 5)
     );
-    assert!(finishes.iter().all(|(node, _, ok)| node == "work" && *ok));
+    assert!(
+        finishes
+            .iter()
+            .all(|(node, _, total, ok)| node == "work" && *total == 5 && *ok)
+    );
 
     // Indices cover the input array exactly once, so a host can key its rows on
     // them and match each to the output item that lands in that slot.

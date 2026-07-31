@@ -240,7 +240,7 @@ where
         async move {
             observer.on_item_start(node_id, index, total);
             let result = fut.await;
-            observer.on_item_finish(node_id, index, result.is_ok());
+            observer.on_item_finish(node_id, index, total, result.is_ok());
             (index, result)
         }
     }))
@@ -405,11 +405,11 @@ mod tests {
                 .unwrap()
                 .push(format!("start {node_id} {index}/{total}"));
         }
-        fn on_item_finish(&self, node_id: &str, index: usize, ok: bool) {
+        fn on_item_finish(&self, node_id: &str, index: usize, total: usize, ok: bool) {
             self.events
                 .lock()
                 .unwrap()
-                .push(format!("finish {node_id} {index} ok={ok}"));
+                .push(format!("finish {node_id} {index}/{total} ok={ok}"));
         }
     }
 
@@ -670,11 +670,11 @@ mod tests {
             log.events(),
             [
                 "start n 0/3",
-                "finish n 0 ok=true",
+                "finish n 0/3 ok=true",
                 "start n 1/3",
-                "finish n 1 ok=true",
+                "finish n 1/3 ok=true",
                 "start n 2/3",
-                "finish n 2 ok=true",
+                "finish n 2/3 ok=true",
             ]
         );
     }
@@ -704,9 +704,9 @@ mod tests {
             log.events(),
             [
                 "start n 0/2",
-                "finish n 0 ok=true",
+                "finish n 0/2 ok=true",
                 "start n 1/2",
-                "finish n 1 ok=false",
+                "finish n 1/2 ok=false",
             ]
         );
     }

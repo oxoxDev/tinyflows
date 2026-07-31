@@ -149,12 +149,17 @@ pub trait RunObserver: Send + Sync {
     /// the `on_item_error` policy's business (a `collect` batch reports failed
     /// items here and still succeeds as a step).
     ///
+    /// `total` is repeated from the start callback so a host can render
+    /// "3 of 8 done" without keeping a per-node map of batch sizes — the
+    /// engine knows it anyway, and making every host re-derive it is the kind
+    /// of bookkeeping that goes wrong on the resume path.
+    ///
     /// Every started item finishes exactly once, *except* those cancelled by a
     /// `fail_fast` batch abandoning its remaining work — a host that pairs
     /// starts with finishes must tolerate an unmatched start rather than
     /// leaking a spinner for it.
-    fn on_item_finish(&self, node_id: &str, index: usize, ok: bool) {
-        let _ = (node_id, index, ok);
+    fn on_item_finish(&self, node_id: &str, index: usize, total: usize, ok: bool) {
+        let _ = (node_id, index, total, ok);
     }
 
     /// Called once, after the run settles, with the assembled [`Run`] record.
