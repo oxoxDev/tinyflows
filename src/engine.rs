@@ -943,7 +943,8 @@ fn build_graph(
                         run: &run_meta,
                         nodes: &nodes_state,
                         caps: &caps,
-                    };
+                                            observer: &*observer,
+};
                     // BUG-8: bound THIS attempt (not the whole retry loop) to
                     // `node_timeout`. Race the attempt future against a
                     // runtime-agnostic `futures_timer::Delay`; whichever resolves
@@ -1058,7 +1059,8 @@ fn build_graph(
                                 run: &run_meta,
                                 nodes: &nodes_state,
                                 caps: &caps,
-                            };
+                                                            observer: &*observer,
+};
                             let scope = crate::nodes::expr_scope(&ctx);
                             crate::expr::resolve_traced(&node.config, &scope).1
                         };

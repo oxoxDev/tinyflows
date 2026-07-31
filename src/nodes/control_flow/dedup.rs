@@ -325,6 +325,7 @@ mod tests {
             run: &run,
             nodes: &Value::Null,
             caps,
+            observer: &crate::observability::NoopObserver,
         };
         DedupNode.execute(ctx).await.expect("execute")
     }

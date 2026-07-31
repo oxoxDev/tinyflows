@@ -53,6 +53,7 @@ mod tests {
             run: &Value::Null,
             nodes: &Value::Null,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
 
         let output = MergeNode.execute(ctx).await.expect("execute");
@@ -71,6 +72,7 @@ mod tests {
             run: &Value::Null,
             nodes: &Value::Null,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
         MergeNode.execute(ctx).await.expect("execute").items
     }

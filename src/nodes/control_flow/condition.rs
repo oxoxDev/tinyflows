@@ -89,6 +89,7 @@ mod tests {
             run: &run,
             nodes: &Value::Null,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
         let out = ConditionNode.execute(ctx).await.expect("execute");
         (

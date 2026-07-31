@@ -39,7 +39,7 @@ impl NodeExecutor for HttpRequestNode {
             let opts = crate::nodes::map::map_options(&ctx.node.config, &ctx.node.id);
             let ctx = &ctx;
             let (items, diagnostics) =
-                crate::nodes::map::map_items(ctx.input.len(), opts, move |index| async move {
+                crate::nodes::map::map_items(ctx, opts, move |index| async move {
                     let (cfg, diags) = crate::nodes::resolve_config_traced_for_item(
                         ctx,
                         ctx.input[index].json.clone(),
@@ -139,6 +139,7 @@ mod tests {
             run: &run_meta,
             nodes: &Value::Null,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
         let out = HttpRequestNode.execute(ctx).await.expect("execute");
         assert_eq!(out.items.len(), 1);
@@ -175,6 +176,7 @@ mod tests {
             run: &run_meta,
             nodes: &Value::Null,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
         let out = HttpRequestNode.execute(ctx).await.expect("execute");
         assert_eq!(out.items[0].json["json"]["request"]["url"], "https://a");
@@ -202,6 +204,7 @@ mod tests {
             run: &run_meta,
             nodes: &Value::Null,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
         let out = HttpRequestNode.execute(ctx).await.expect("execute");
         assert_eq!(out.items[0].json["json"]["connection"], Value::Null);

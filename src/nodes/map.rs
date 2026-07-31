@@ -183,9 +183,9 @@ fn error_item(message: &str) -> Item {
     ))
 }
 
-/// Runs `f` over the `total` input indices with bounded concurrency, returning
-/// the output items in **input order** with `paired_item` set, plus the union
-/// of every item's diagnostics.
+/// Runs `f` over `ctx.input`'s indices with bounded concurrency, returning the
+/// output items in **input order** with `paired_item` set, plus the union of
+/// every item's diagnostics.
 ///
 /// `f` receives an input **index** rather than the item itself: the caller
 /// already holds the input slice (on `ctx.input`), and passing a borrowed item
@@ -196,13 +196,17 @@ fn error_item(message: &str) -> Item {
 /// Items complete out of order; the results are re-sorted into input-order
 /// slots before returning, so a fan-out never reorders a workflow's data.
 ///
+/// Each item is reported to `ctx.observer` as it starts and settles, which is
+/// the only way a host can see a fan-out in progress — the step callbacks fire
+/// once for the whole node.
+///
 /// # Errors
 ///
 /// Only under [`ItemErrorPolicy::FailFast`], which returns the failure with the
 /// **lowest input index** — not the first to complete, which would make the
 /// error non-deterministic across runs. The other two policies never error.
 pub(crate) async fn map_items<F, Fut>(
-    total: usize,
+    ctx: &super::NodeContext<'_>,
     opts: MapOptions,
     f: F,
 ) -> Result<(Vec<Item>, Vec<NullResolution>)>
@@ -210,6 +214,9 @@ where
     F: Fn(usize) -> Fut,
     Fut: Future<Output = Result<MappedItem>>,
 {
+    let total = ctx.input.len();
+    let node_id = ctx.node.id.as_str();
+    let observer = ctx.observer;
     // `buffer_unordered(0)` would never poll anything, so "unbounded" is spelled
     // as "as many as there are items".
     let in_flight = if opts.concurrency == 0 {
@@ -219,9 +226,23 @@ where
     };
 
     // Each future carries its input index so completions can be re-slotted.
+    //
+    // `on_item_start` fires inside the future rather than while building the
+    // stream: `buffer_unordered` only polls up to `in_flight` at a time, so
+    // building eagerly would announce all N items as started the moment the
+    // batch begins and a host would render every worker as live at once. Firing
+    // on first poll means a start event marks work that is genuinely running.
     let mut stream = futures_util::stream::iter((0..total).map(|index| {
+        // Building the future does not start it, so `f` is merely called here;
+        // the observer calls live inside the future, which only runs once
+        // `buffer_unordered` picks the item up.
         let fut = f(index);
-        async move { (index, fut.await) }
+        async move {
+            observer.on_item_start(node_id, index, total);
+            let result = fut.await;
+            observer.on_item_finish(node_id, index, result.is_ok());
+            (index, result)
+        }
     }))
     .buffer_unordered(in_flight);
 
@@ -284,6 +305,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::observability::NoopObserver;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -328,14 +350,78 @@ mod tests {
         }
     }
 
+    /// Runs [`map_items`] over `input` through a throwaway node context, so the
+    /// tests drive the same entry point the executors do — including the
+    /// per-item observer reporting.
+    async fn map_with<F, Fut>(
+        input: &[Item],
+        opts: MapOptions,
+        observer: &dyn crate::observability::RunObserver,
+        f: F,
+    ) -> Result<(Vec<Item>, Vec<NullResolution>)>
+    where
+        F: Fn(usize) -> Fut,
+        Fut: Future<Output = Result<MappedItem>>,
+    {
+        let node = crate::model::Node {
+            id: "n".into(),
+            kind: crate::model::NodeKind::ToolCall,
+            type_version: 1,
+            name: "n".into(),
+            config: Value::Null,
+            ports: vec![],
+            position: None,
+        };
+        let caps = crate::caps::mock::mock_capabilities();
+        let run = Value::Null;
+        let nodes = Value::Null;
+        let ctx = crate::nodes::NodeContext {
+            node: &node,
+            input,
+            run: &run,
+            nodes: &nodes,
+            caps: &caps,
+            observer,
+        };
+        map_items(&ctx, opts, f).await
+    }
+
+    /// Records every per-item observer callback in order.
+    #[derive(Default)]
+    struct ItemLog {
+        events: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ItemLog {
+        fn events(&self) -> Vec<String> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::observability::RunObserver for ItemLog {
+        fn on_item_start(&self, node_id: &str, index: usize, total: usize) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("start {node_id} {index}/{total}"));
+        }
+        fn on_item_finish(&self, node_id: &str, index: usize, ok: bool) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("finish {node_id} {index} ok={ok}"));
+        }
+    }
+
     #[tokio::test]
     async fn results_keep_input_order_even_when_completion_order_is_reversed() {
         let input = items(5);
-        let input = &input;
+        let input: &[Item] = &input;
         // Later items finish first: item 0 yields the most, item 4 the least.
-        let (out, _) = map_items(
-            input.len(),
+        let (out, _) = map_with(
+            input,
             opts(0, ItemErrorPolicy::Collect),
+            &NoopObserver,
             |index| async move {
                 for _ in 0..(5 - index) * 4 {
                     tokio::task::yield_now().await;
@@ -358,10 +444,11 @@ mod tests {
         let input = items(6);
         let gauge = Arc::new(Gauge::default());
         let g = gauge.clone();
-        let input = &input;
-        let (out, _) = map_items(
-            input.len(),
+        let input: &[Item] = &input;
+        let (out, _) = map_with(
+            input,
             opts(1, ItemErrorPolicy::Collect),
+            &NoopObserver,
             move |index| {
                 let g = g.clone();
                 async move {
@@ -384,10 +471,11 @@ mod tests {
         let input = items(12);
         let gauge = Arc::new(Gauge::default());
         let g = gauge.clone();
-        let input = &input;
-        let (out, _) = map_items(
-            input.len(),
+        let input: &[Item] = &input;
+        let (out, _) = map_with(
+            input,
             opts(4, ItemErrorPolicy::Collect),
+            &NoopObserver,
             move |index| {
                 let g = g.clone();
                 async move {
@@ -415,10 +503,11 @@ mod tests {
         let input = items(7);
         let gauge = Arc::new(Gauge::default());
         let g = gauge.clone();
-        let input = &input;
-        let (out, _) = map_items(
-            input.len(),
+        let input: &[Item] = &input;
+        let (out, _) = map_with(
+            input,
             opts(0, ItemErrorPolicy::Collect),
+            &NoopObserver,
             move |index| {
                 let g = g.clone();
                 async move {
@@ -439,10 +528,11 @@ mod tests {
     #[tokio::test]
     async fn collect_substitutes_an_error_item_and_keeps_the_array_length() {
         let input = items(4);
-        let input = &input;
-        let (out, _) = map_items(
-            input.len(),
+        let input: &[Item] = &input;
+        let (out, _) = map_with(
+            input,
             opts(0, ItemErrorPolicy::Collect),
+            &NoopObserver,
             |index| async move {
                 if index == 2 {
                     return Err(crate::error::EngineError::Capability("boom".into()));
@@ -470,10 +560,11 @@ mod tests {
     #[tokio::test]
     async fn skip_drops_failures_and_shortens_the_array() {
         let input = items(4);
-        let input = &input;
-        let (out, _) = map_items(
-            input.len(),
+        let input: &[Item] = &input;
+        let (out, _) = map_with(
+            input,
             opts(0, ItemErrorPolicy::Skip),
+            &NoopObserver,
             |index| async move {
                 if index % 2 == 0 {
                     return Err(crate::error::EngineError::Capability("nope".into()));
@@ -497,9 +588,10 @@ mod tests {
         let input = items(6);
         // Item 4 fails immediately; item 1 fails only after yielding. Input order
         // must win, so the reported error is item 1's.
-        let err = map_items(
-            input.len(),
+        let err = map_with(
+            &input,
             opts(0, ItemErrorPolicy::FailFast),
+            &NoopObserver,
             |index| async move {
                 if index == 4 {
                     return Err(crate::error::EngineError::Capability("late-index".into()));
@@ -522,9 +614,12 @@ mod tests {
 
     #[tokio::test]
     async fn empty_input_yields_no_items_and_no_error() {
-        let (out, diags) = map_items(0, opts(0, ItemErrorPolicy::Collect), |_| async {
-            unreachable!("no items to map")
-        })
+        let (out, diags) = map_with(
+            &[],
+            opts(0, ItemErrorPolicy::Collect),
+            &NoopObserver,
+            |_| async { unreachable!("no items to map") },
+        )
         .await
         .expect("map");
         assert!(out.is_empty());
@@ -534,9 +629,10 @@ mod tests {
     #[tokio::test]
     async fn diagnostics_from_every_item_are_unioned() {
         let input = items(3);
-        let (_, diags) = map_items(
-            input.len(),
+        let (_, diags) = map_with(
+            &input,
             opts(0, ItemErrorPolicy::Collect),
+            &NoopObserver,
             |index| async move {
                 Ok((
                     Item::new(Value::Null),
@@ -550,6 +646,118 @@ mod tests {
         .await
         .expect("map");
         assert_eq!(diags.len(), 3);
+    }
+
+    // --- per-item observer reporting ---
+
+    #[tokio::test]
+    async fn every_item_is_reported_started_then_finished() {
+        let input = items(3);
+        let log = ItemLog::default();
+        map_with(
+            &input,
+            opts(1, ItemErrorPolicy::Collect),
+            &log,
+            |index| async move { Ok((Item::new(json!({ "i": index })), vec![])) },
+        )
+        .await
+        .expect("map");
+
+        // Sequential, so the pairs are cleanly interleaved and the batch size is
+        // known from the very first event — a host can size its display up front
+        // rather than discovering the width as workers appear.
+        assert_eq!(
+            log.events(),
+            [
+                "start n 0/3",
+                "finish n 0 ok=true",
+                "start n 1/3",
+                "finish n 1 ok=true",
+                "start n 2/3",
+                "finish n 2 ok=true",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_item_is_reported_as_not_ok_but_still_finishes() {
+        // `ok` describes the item's own work, not the batch's verdict: under
+        // `collect` the node still succeeds, and a host must not lose track of
+        // the worker just because its item failed.
+        let input = items(2);
+        let log = ItemLog::default();
+        map_with(
+            &input,
+            opts(1, ItemErrorPolicy::Collect),
+            &log,
+            |index| async move {
+                if index == 1 {
+                    return Err(crate::error::EngineError::Capability("boom".into()));
+                }
+                Ok((Item::new(Value::Null), vec![]))
+            },
+        )
+        .await
+        .expect("collect keeps the batch alive");
+
+        assert_eq!(
+            log.events(),
+            [
+                "start n 0/2",
+                "finish n 0 ok=true",
+                "start n 1/2",
+                "finish n 1 ok=false",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_that_does_not_fan_out_reports_no_items_at_all() {
+        // The `once` path never reaches `map_items`, so a host sees only the
+        // step callbacks and needs no special case for non-fan-out nodes. This
+        // pins that an empty batch is silent rather than emitting a phantom.
+        let log = ItemLog::default();
+        map_with(&[], opts(0, ItemErrorPolicy::Collect), &log, |_| async {
+            unreachable!("no items")
+        })
+        .await
+        .expect("map");
+        assert!(log.events().is_empty());
+    }
+
+    #[tokio::test]
+    async fn starts_are_not_announced_before_a_slot_frees_up() {
+        // The bound is what makes the reporting useful: if every item announced
+        // itself as the batch began, a host would draw 8 live workers while only
+        // 2 were running. Only `concurrency` items may be started-but-unfinished
+        // at any moment.
+        let input = items(8);
+        let log = Arc::new(ItemLog::default());
+        let seen = log.clone();
+        map_with(
+            &input,
+            opts(2, ItemErrorPolicy::Collect),
+            log.as_ref(),
+            move |index| {
+                let seen = seen.clone();
+                async move {
+                    let events = seen.events();
+                    let started = events.iter().filter(|e| e.starts_with("start")).count();
+                    let finished = events.iter().filter(|e| e.starts_with("finish")).count();
+                    assert!(
+                        started - finished <= 2,
+                        "{} in flight, bound is 2",
+                        started - finished
+                    );
+                    tick().await;
+                    Ok((Item::new(json!({ "i": index })), vec![]))
+                }
+            },
+        )
+        .await
+        .expect("map");
+
+        assert_eq!(log.events().len(), 16, "8 starts + 8 finishes");
     }
 
     // --- map_options ---

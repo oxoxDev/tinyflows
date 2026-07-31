@@ -38,6 +38,15 @@ pub struct NodeContext<'a> {
     pub nodes: &'a Value,
     /// Host-provided capabilities.
     pub caps: &'a Capabilities,
+    /// The run's observer, so a node that fans out can report each item as it
+    /// starts and settles.
+    ///
+    /// Only [`map`] uses this today: a fanned-out node is one *step* running N
+    /// units of work, and the step callbacks fire once for the whole node, so
+    /// without a per-item channel a host cannot render the workers actually in
+    /// flight. Pass [`NoopObserver`](crate::observability::NoopObserver) when
+    /// constructing a context directly (e.g. an executor unit test).
+    pub observer: &'a dyn crate::observability::RunObserver,
 }
 
 /// Builds the expression scope for a node from its runtime [`NodeContext`].
@@ -359,6 +368,7 @@ mod tests {
                     run: &run,
                     nodes: &Value::Null,
                     caps: &caps,
+                    observer: &crate::observability::NoopObserver,
                 })
                 .await;
             assert!(
@@ -382,6 +392,7 @@ mod tests {
                 run: &run,
                 nodes: &Value::Null,
                 caps: &caps,
+                observer: &crate::observability::NoopObserver,
             })
             .await
             .expect("execute");
@@ -410,6 +421,7 @@ mod tests {
             run: &run,
             nodes: &nodes_state,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
         let scope = expr_scope(&ctx);
         // Existing keys unchanged (back-compat).
@@ -439,6 +451,7 @@ mod tests {
             run: &run,
             nodes: &Value::Null,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
         let scope = expr_scope(&ctx);
         assert_eq!(scope["nodes"], json!({}));

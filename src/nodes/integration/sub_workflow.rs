@@ -104,17 +104,16 @@ impl NodeExecutor for SubWorkflowNode {
         if per_item {
             let opts = crate::nodes::map::map_options(&ctx.node.config, &ctx.node.id);
             let ctx = &ctx;
-            let (items, _) =
-                crate::nodes::map::map_items(ctx.input.len(), opts, move |index| async move {
-                    let item = &ctx.input[index];
-                    // Each child resolves `workflow_id` against *its own* item,
-                    // so `=item.x` addresses the element this run is for, and
-                    // receives that single item as its input.
-                    let scope = crate::nodes::expr_scope_for(ctx, item.json.clone());
-                    let child = run_child(ctx, &scope, std::slice::from_ref(item)).await?;
-                    Ok((child, vec![]))
-                })
-                .await?;
+            let (items, _) = crate::nodes::map::map_items(ctx, opts, move |index| async move {
+                let item = &ctx.input[index];
+                // Each child resolves `workflow_id` against *its own* item,
+                // so `=item.x` addresses the element this run is for, and
+                // receives that single item as its input.
+                let scope = crate::nodes::expr_scope_for(ctx, item.json.clone());
+                let child = run_child(ctx, &scope, std::slice::from_ref(item)).await?;
+                Ok((child, vec![]))
+            })
+            .await?;
             return Ok(NodeOutput::main(items));
         }
 
@@ -283,6 +282,7 @@ mod tests {
             run: &run_meta,
             nodes: &Value::Null,
             caps: &caps,
+            observer: &crate::observability::NoopObserver,
         };
         SubWorkflowNode
             .execute(ctx)
@@ -305,6 +305,7 @@ mod tests {
             run: &run_meta,
             nodes: &Value::Null,
             caps,
+            observer: &crate::observability::NoopObserver,
         };
         SubWorkflowNode.execute(ctx).await.expect("execute")
     }
@@ -568,6 +569,7 @@ mod tests {
             run: &run_meta,
             nodes: &Value::Null,
             caps,
+            observer: &crate::observability::NoopObserver,
         };
         SubWorkflowNode.execute(ctx).await
     }

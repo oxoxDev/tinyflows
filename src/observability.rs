@@ -121,6 +121,42 @@ pub trait RunObserver: Send + Sync {
         let _ = step;
     }
 
+    /// Called as each item of a **fanned-out** node starts.
+    ///
+    /// A node in per-item execution mode (see [`crate::nodes::map`]) is a single
+    /// step that internally runs `total` units of work, possibly concurrently.
+    /// The step callbacks above cannot express that: they fire once for the
+    /// whole node, so a host watching them renders one long step rather than the
+    /// N workers actually in flight. These two callbacks are what let a host
+    /// show the fan-out as it happens.
+    ///
+    /// `index` is the item's position in the node's **input** array, so it is
+    /// stable and matches the `paired_item` of the output item that eventually
+    /// appears in that slot — even though items complete out of order. `total`
+    /// is the batch size, known before any item starts.
+    ///
+    /// Not called at all for a node that runs once, so a host need not
+    /// special-case the non-fan-out path.
+    fn on_item_start(&self, node_id: &str, index: usize, total: usize) {
+        let _ = (node_id, index, total);
+    }
+
+    /// Called as each item of a fanned-out node settles, successfully or not.
+    ///
+    /// `index` matches the [`on_item_start`](RunObserver::on_item_start) that
+    /// opened this item. `ok` is false when the item's own work failed —
+    /// independent of whether that failure went on to fail the node, which is
+    /// the `on_item_error` policy's business (a `collect` batch reports failed
+    /// items here and still succeeds as a step).
+    ///
+    /// Every started item finishes exactly once, *except* those cancelled by a
+    /// `fail_fast` batch abandoning its remaining work — a host that pairs
+    /// starts with finishes must tolerate an unmatched start rather than
+    /// leaking a spinner for it.
+    fn on_item_finish(&self, node_id: &str, index: usize, ok: bool) {
+        let _ = (node_id, index, ok);
+    }
+
     /// Called once, after the run settles, with the assembled [`Run`] record.
     fn on_run_finish(&self, run: &Run) {
         let _ = run;

@@ -83,6 +83,13 @@ deepening it — N siblings at depth d+1, never d+N.
 Output items always come back in **input order** with `paired_item` set,
 whatever the concurrency, so a fan-out never reorders data.
 
+A fanned-out node is a single *step* running N units of work, so the
+`RunObserver` step callbacks fire once for the whole node. `on_item_start` /
+`on_item_finish` report the individual items, which is what lets a host render
+the workers actually in flight rather than one long step. They carry the item's
+**input** index (matching the `paired_item` of the output that lands in that
+slot) and the batch size, and are not called at all for a node that runs once.
+
 `on_item_error` defaults to `collect` when the node fans out (`concurrency`
 other than `1`) and `fail_fast` when it runs sequentially. That split matters:
 `tool_call`, `http_request`, and `memory` are `per_item` *by default*, so
